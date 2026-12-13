@@ -1,0 +1,16 @@
+{
+  "name": "sasa-bakic-marketplace",
+  "owner": {
+    "name": "Sasa Bakic"
+  },
+  "metadata": {
+    "description": "Personal Claude Code plugins, skills and hooks."
+  },
+  "plugins": [
+    {
+      "name": "learn",
+      "source": "./plugins/learn",
+      "description": "AI learning system: a teaching skill, graded quizzes, diagrams, and a live Obsidian lesson log."
+    }
+  ]
+}

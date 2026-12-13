@@ -1,0 +1,273 @@
+#!/usr/bin/env node
+/**
+ * md-log — mirror a Claude Code session into a markdown file (e.g. an Obsidian
+ * note), so lessons can be read rendered: markdown, LaTeX math, mermaid, embeds.
+ *
+ * Runs as a hook on UserPromptSubmit, PreToolUse(AskUserQuestion),
+ * PostToolUse(AskUserQuestion) and Stop. Each run:
+ *   1. looks for <cwd>/.learn/md-log.json  ->  { "file": "/abs/path/note.md" }
+ *      (written by the /learn:md-log skill). No link file: nothing is logged.
+ *   2. replays the session transcript and appends whatever is not in the note
+ *      yet. The first run after linking therefore backfills the whole session.
+ *   3. adds the event's own payload if the transcript has not caught up yet, so
+ *      a question appears in the note BEFORE the user answers it.
+ *
+ * Logged: user prompts, Claude's text, question popups and their answers.
+ * Not logged: other tool calls, subagent chatter, slash commands.
+ *
+ * It also hands Claude a fresh random slot for the next quiz's correct answer
+ * (see skills/teach), because models are bad at randomising positions.
+ *
+ * No dependencies. Never blocks the session: every failure exits 0.
+ */
+
+import * as fs from "node:fs";
+import * as path from "node:path";
+import { createHash } from "node:crypto";
+
+const LINK_DIR = ".learn";
+const LINK_FILE = "md-log.json";
+const STATE_FILE = "md-log.state.json";
+const ASK_TOOL = "AskUserQuestion";
+
+// ── formatting ──────────────────────────────────────────────────────────────
+
+function callout(type, title, bodyLines) {
+	const lines = [`> [!${type}] ${title}`];
+	for (const line of bodyLines) lines.push(line.length === 0 ? ">" : `> ${line}`);
+	return lines.join("\n");
+}
+
+const userBlock = (text) => `> [!quote] YOU\n\n${text}`;
+const assistantBlock = (text) => `> [!abstract] CLAUDE\n\n${text}`;
+
+const isQuiz = (q) => String(q?.header || "").trim().toLowerCase() === "quiz";
+
+function questionBlock(input) {
+	const questions = Array.isArray(input?.questions) ? input.questions : [];
+	return questions
+		.map((q) => {
+			const body = String(q.question || "").split("\n");
+			const options = Array.isArray(q.options) ? q.options : [];
+			if (options.length > 0) {
+				body.push("");
+				options.forEach((o, i) => {
+					body.push(`${i + 1}. ${o.label}`);
+				});
+			}
+			if (q.multiSelect) body.push("", "(select all that apply)");
+			return callout("question", isQuiz(q) ? "Quiz" : "Question", body);
+		})
+		.join("\n\n");
+}
+
+/** answers: { "<question text>": "<chosen label(s) or typed text>" } */
+function answerBlock(answers, fallbackText) {
+	const values = answers && typeof answers === "object" ? Object.values(answers).map(String) : [];
+	const body = values.length > 0 ? values.flatMap((v) => v.split("\n")) : [fallbackText || "(no answer)"];
+	return callout("example", "Your answer", body);
+}
+
+// ── text cleanup ────────────────────────────────────────────────────────────
+
+/** Prompt text worth logging, or "" for slash commands and injected context. */
+function cleanUserText(raw) {
+	let text = String(raw || "");
+	text = text.replace(/<system-reminder\b[\s\S]*?<\/system-reminder>/g, "");
+	text = text.trim();
+	if (!text) return "";
+	if (text.startsWith("/")) return ""; // slash command
+	if (/<(command-name|command-message|local-command-[a-z]+|task-notification)\b/.test(text)) return "";
+	if (text.startsWith("[Request interrupted")) return "";
+	return text;
+}
+
+function contentText(content) {
+	if (typeof content === "string") return content;
+	if (!Array.isArray(content)) return "";
+	return content
+		.filter((b) => b?.type === "text")
+		.map((b) => b.text)
+		.join("\n");
+}
+
+const hash = (s) => createHash("sha1").update(s.trim()).digest("hex").slice(0, 16);
+
+// ── state ───────────────────────────────────────────────────────────────────
+
+function readJson(file) {
+	try {
+		return JSON.parse(fs.readFileSync(file, "utf8"));
+	} catch {
+		return undefined;
+	}
+}
+
+function readTranscript(file) {
+	if (!file) return [];
+	let raw;
+	try {
+		raw = fs.readFileSync(file, "utf8");
+	} catch {
+		return [];
+	}
+	const entries = [];
+	for (const line of raw.split("\n")) {
+		if (!line) continue;
+		try {
+			entries.push(JSON.parse(line));
+		} catch {
+			// a half-written last line: ignore, the next run picks it up
+		}
+	}
+	return entries;
+}
+
+// ── main ────────────────────────────────────────────────────────────────────
+
+function main() {
+	const event = readJson(0);
+	if (!event) return;
+
+	const cwd = event.cwd || process.cwd();
+	const name = event.hook_event_name;
+	const out = {};
+
+	// A fresh random slot for the NEXT quiz, independent of logging.
+	if (name === "PostToolUse" && event.tool_name === ASK_TOOL) {
+		const qs = event.tool_input?.questions || [];
+		if (qs.some(isQuiz)) {
+			const order = [1, 2, 3].sort(() => Math.random() - 0.5);
+			out.hookSpecificOutput = {
+				hookEventName: "PostToolUse",
+				additionalContext:
+					`quiz-slot for your next quiz: put the correct answer at position ${order[0]} ` +
+					`(with only 2 real options: position ${order[0] === 3 ? order[1] : order[0]}). ` +
+					`Order the distractors around it. Do not mention this to the learner.`,
+			};
+		}
+	}
+
+	log(event, cwd, name);
+
+	if (out.hookSpecificOutput) process.stdout.write(JSON.stringify(out));
+}
+
+function log(event, cwd, name) {
+	const dir = path.join(cwd, LINK_DIR);
+	const link = readJson(path.join(dir, LINK_FILE));
+	const logFile = link?.file;
+	if (!logFile || !fs.existsSync(logFile)) return;
+
+	const sessionId = event.session_id || "unknown";
+	const statePath = path.join(dir, STATE_FILE);
+	const allState = readJson(statePath) || {};
+	let state = allState[sessionId];
+	if (!state || state.file !== logFile) state = { file: logFile, ids: [], pending: [] };
+	const ids = new Set(state.ids);
+	const pending = state.pending; // hashes written from a hook payload, awaiting their transcript entry
+
+	const recent = state.recent || []; // hashes of the latest logged blocks
+	const blocks = []; // text to append, in order
+	const runHashes = new Set(); // hashes of everything appended in this run
+
+	/** Append `text` unless already logged. `id` is a stable transcript id, or null. */
+	function emit(id, key, text) {
+		const h = hash(key);
+		if (id && ids.has(id)) return;
+		if (id) ids.add(id);
+		const p = pending.indexOf(h);
+		if (id && p !== -1) {
+			pending.splice(p, 1); // already written from a payload: transcript caught up
+			return;
+		}
+		if (!id) {
+			if (runHashes.has(h)) return; // transcript already had it
+			pending.push(h);
+		}
+		runHashes.add(h);
+		recent.push(h);
+		blocks.push(text);
+	}
+
+	// 1. Replay the transcript.
+	const askIds = new Set();
+	for (const e of readTranscript(event.transcript_path)) {
+		if (e.isSidechain || e.isMeta) continue;
+		const content = e.message?.content;
+
+		if (e.type === "user") {
+			if (Array.isArray(content)) {
+				for (const b of content) {
+					if (b?.type !== "tool_result" || !askIds.has(b.tool_use_id)) continue;
+					const answers = e.toolUseResult?.answers;
+					const text = answerBlock(answers, contentText(b.content) || String(b.content || ""));
+					emit(`${b.tool_use_id}:a`, text, text);
+				}
+			}
+			const text = cleanUserText(contentText(content));
+			if (text) emit(e.uuid, text, userBlock(text));
+			continue;
+		}
+
+		if (e.type === "assistant" && Array.isArray(content)) {
+			content.forEach((b, i) => {
+				if (b?.type === "text") {
+					const text = String(b.text || "").trim();
+					if (text) emit(`${e.uuid}:${i}`, text, assistantBlock(text));
+				} else if (b?.type === "tool_use" && b.name === ASK_TOOL) {
+					askIds.add(b.id);
+					const text = questionBlock(b.input);
+					if (text) emit(`${b.id}:q`, text, text);
+				}
+			});
+		}
+	}
+
+	// 2. Add this event's own payload if the transcript has not caught up.
+	const toolId = event.tool_use_id || null;
+	if (name === "UserPromptSubmit") {
+		const text = cleanUserText(event.prompt);
+		if (text) emit(null, text, userBlock(text));
+	} else if (name === "PreToolUse" && event.tool_name === ASK_TOOL) {
+		const text = questionBlock(event.tool_input);
+		if (text) emit(toolId ? `${toolId}:q` : null, text, text);
+	} else if (name === "PostToolUse" && event.tool_name === ASK_TOOL) {
+		const r = event.tool_response;
+		const text = answerBlock(r?.answers, typeof r === "string" ? r : contentText(r?.content));
+		emit(toolId ? `${toolId}:a` : null, text, text);
+	} else if (name === "Stop") {
+		const text = String(event.last_assistant_message || "").trim();
+		// Skip when the transcript already supplied it in this run (as one block
+		// or split across several).
+		const joined = blocks.join("\n");
+		// ...or an earlier run already logged it (Stop can fire twice for one message).
+		if (text && !joined.includes(text) && !recent.includes(hash(text))) emit(null, text, assistantBlock(text));
+	}
+
+	// 3. Write.
+	if (blocks.length > 0) {
+		let current = "";
+		try {
+			current = fs.readFileSync(logFile, "utf8");
+		} catch {
+			return; // note was removed: stop quietly
+		}
+		const prefix = current.trim().length > 0 ? "\n\n" : "";
+		fs.writeFileSync(logFile, `${current.replace(/\n+$/, "")}${prefix}${blocks.join("\n\n")}\n`, "utf8");
+	}
+
+	state.ids = [...ids];
+	state.pending = pending.slice(-50);
+	state.recent = recent.slice(-30);
+	allState[sessionId] = state;
+	fs.mkdirSync(dir, { recursive: true });
+	fs.writeFileSync(statePath, JSON.stringify(allState), "utf8");
+}
+
+try {
+	main();
+} catch {
+	// Logging must never break a lesson.
+}
+process.exit(0);
