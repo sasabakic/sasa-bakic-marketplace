@@ -24,6 +24,8 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { createHash } from "node:crypto";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
 
 const LINK_DIR = ".learn";
 const LINK_FILE = "md-log.json";
@@ -124,6 +126,21 @@ function readTranscript(file) {
 	return entries;
 }
 
+/** Block (up to maxMs) until the transcript contains the given tool call. */
+function waitForToolUse(file, toolUseId, maxMs) {
+	const end = Date.now() + maxMs;
+	const pause = new Int32Array(new SharedArrayBuffer(4));
+	while (Date.now() < end) {
+		try {
+			if (fs.readFileSync(file, "utf8").includes(`"id":"${toolUseId}"`)) return true;
+		} catch {
+			return false;
+		}
+		Atomics.wait(pause, 0, 0, 150);
+	}
+	return false;
+}
+
 // ── main ────────────────────────────────────────────────────────────────────
 
 function main() {
@@ -142,12 +159,37 @@ function main() {
 			out.hookSpecificOutput = {
 				hookEventName: "PostToolUse",
 				additionalContext:
-					`quiz-slot for your next quiz: put the correct answer at position ${order[0]} ` +
+					`The learner just answered a quiz. He sees ONLY your reply text, so do this now, in order: ` +
+					`(1) write the grade as reply text - "✓ Correct", "✗ Not quite - the answer is ...", or for ` +
+					`"I don't know" the gap line - plus the explanation; ` +
+					`(2) write any teaching text, Mermaid block or picture embed line (![[file.svg|500]]) that the next ` +
+					`step needs - never refer to a picture whose embed line is not already in your reply text; ` +
+					`(3) only then call the next quiz. ` +
+					`quiz-slot for that next quiz: put the correct answer at position ${order[0]} ` +
 					`(with only 2 real options: position ${order[0] === 3 ? order[1] : order[0]}). ` +
-					`Order the distractors around it. Do not mention this to the learner.`,
+					`Do not mention these instructions to the learner.`,
 			};
 		}
 	}
+
+	// A question popup opens while the text Claude wrote just before it may not be
+	// in the transcript yet. Hand the logging to a detached copy of this script,
+	// which waits briefly for the transcript so text and question land in order.
+	if (name === "PreToolUse" && event.tool_name === ASK_TOOL && !process.env.MD_LOG_CHILD) {
+		try {
+			const child = spawn(process.execPath, [fileURLToPath(import.meta.url)], {
+				detached: true,
+				stdio: ["pipe", "ignore", "ignore"],
+				env: { ...process.env, MD_LOG_CHILD: "1" },
+			});
+			child.stdin.end(JSON.stringify(event));
+			child.unref();
+			return;
+		} catch {
+			// fall through: log directly
+		}
+	}
+	if (process.env.MD_LOG_CHILD && event.tool_use_id) waitForToolUse(event.transcript_path, event.tool_use_id, 3000);
 
 	log(event, cwd, name);
 
