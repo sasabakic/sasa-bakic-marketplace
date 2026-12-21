@@ -77,7 +77,8 @@ function cleanUserText(raw) {
 	text = text.trim();
 	if (!text) return "";
 	if (text.startsWith("/")) return ""; // slash command
-	if (/<(command-name|command-message|local-command-[a-z]+|task-notification)\b/.test(text)) return "";
+	if (/<(command-name|command-message|local-command-[a-z]+|task-notification|agent-message|bash-input|bash-stdout|bash-stderr)\b/.test(text)) return "";
+	if (text.includes("[Subagent hand-back]")) return ""; // a subagent's report, not the learner
 	if (text.startsWith("[Request interrupted")) return "";
 	return text;
 }
@@ -159,11 +160,13 @@ function log(event, cwd, name) {
 	const logFile = link?.file;
 	if (!logFile || !fs.existsSync(logFile)) return;
 
-	const sessionId = event.session_id || "unknown";
+	// State is kept per NOTE, not per session: resuming a session gives it a new
+	// session id but the same transcript entries, which must not be logged twice.
 	const statePath = path.join(dir, STATE_FILE);
-	const allState = readJson(statePath) || {};
-	let state = allState[sessionId];
-	if (!state || state.file !== logFile) state = { file: logFile, ids: [], pending: [] };
+	let state = readJson(statePath);
+	if (!state || state.file !== logFile || !Array.isArray(state.ids)) {
+		state = { file: logFile, ids: [], pending: [], recent: [] };
+	}
 	const ids = new Set(state.ids);
 	const pending = state.pending; // hashes written from a hook payload, awaiting their transcript entry
 
@@ -205,6 +208,8 @@ function log(event, cwd, name) {
 					emit(`${b.tool_use_id}:a`, text, text);
 				}
 			}
+			// Only what the learner typed: skip messages injected by agents or the system.
+			if (e.origin && e.origin.kind && e.origin.kind !== "human") continue;
 			const text = cleanUserText(contentText(content));
 			if (text) emit(e.uuid, text, userBlock(text));
 			continue;
@@ -260,9 +265,8 @@ function log(event, cwd, name) {
 	state.ids = [...ids];
 	state.pending = pending.slice(-50);
 	state.recent = recent.slice(-30);
-	allState[sessionId] = state;
 	fs.mkdirSync(dir, { recursive: true });
-	fs.writeFileSync(statePath, JSON.stringify(allState), "utf8");
+	fs.writeFileSync(statePath, JSON.stringify(state), "utf8");
 }
 
 try {

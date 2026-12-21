@@ -64,6 +64,15 @@ Choose per topic and per his apparent energy:
 
 When unsure, lean Socratic for things he can clearly reason about; otherwise narrate.
 
+## What he can and cannot see
+
+He reads the lesson in his note, which mirrors **only the text you write in your replies** plus each popup question and his answer. Your thinking, your tool calls and subagent reports are invisible to him. So:
+
+- **Every piece of teaching must be written out as reply text** — the motivation, the explanation, the plan, a Mermaid block, a picture embed. Reasoning something through privately does not teach it; if it is not in your reply text, it did not happen for him.
+- **Write the teaching text first, then ask.** In a turn that teaches and then checks, the text comes BEFORE the `AskUserQuestion` call. Never call a quiz as the first thing in a teaching step.
+- **A question may only refer to what he has already been shown.** "In the picture…" is allowed only after the embed line for that picture has appeared in your reply text. Wait for `svg-maker` to return, write the embed, then ask.
+- Probe quizzes (Phase 1) need no lesson text before them, but say in one line what you are doing.
+
 ## The three tools this skill names
 
 The rest of this skill refers to `quiz`, `ask_user_question` and `researcher`. In Claude Code they are:
