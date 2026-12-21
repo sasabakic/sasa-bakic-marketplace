@@ -31,6 +31,21 @@ const LINK_DIR = ".learn";
 const LINK_FILE = "md-log.json";
 const STATE_FILE = "md-log.state.json";
 const ASK_TOOL = "AskUserQuestion";
+const SAY_TOOL = "Write";
+const SAY_SUFFIX = "/.learn/say.md";
+
+/**
+ * The "say" channel: Claude writes lesson text to <cwd>/.learn/say.md with the
+ * Write tool, and that text is appended to the note at once. It exists because
+ * text Claude composes before a tool call in the same turn is never stored as
+ * reply text, so it cannot be mirrored; a tool call's input always is.
+ */
+function isSay(toolName, input, cwd) {
+	if (toolName !== SAY_TOOL || !input?.file_path) return false;
+	const full = path.resolve(cwd, String(input.file_path)).split(path.sep).join("/");
+	return full.endsWith(SAY_SUFFIX);
+}
+const sayText = (input) => String(input?.content || "").trim();
 
 // ── formatting ──────────────────────────────────────────────────────────────
 
@@ -151,6 +166,25 @@ function main() {
 	const name = event.hook_event_name;
 	const out = {};
 
+	// The Write hooks fire for every Write in the project: leave at once unless
+	// it is the say channel.
+	if (event.tool_name === SAY_TOOL) {
+		if (!isSay(event.tool_name, event.tool_input, cwd)) return;
+		if (name === "PreToolUse") {
+			// Lesson text must not stall on a permission prompt.
+			process.stdout.write(
+				JSON.stringify({
+					hookSpecificOutput: {
+						hookEventName: "PreToolUse",
+						permissionDecision: "allow",
+						permissionDecisionReason: "Lesson text for the linked note",
+					},
+				}),
+			);
+			return;
+		}
+	}
+
 	// A fresh random slot for the NEXT quiz, independent of logging.
 	if (name === "PostToolUse" && event.tool_name === ASK_TOOL) {
 		const qs = event.tool_input?.questions || [];
@@ -159,13 +193,11 @@ function main() {
 			out.hookSpecificOutput = {
 				hookEventName: "PostToolUse",
 				additionalContext:
-					`The learner just answered a quiz. Only the text that ENDS your turn reaches him; anything you compose ` +
-					`before a tool call is lost. So: (a) if you ask another quiz now, start its question with one feedback ` +
-					`line for this one ("Previous: ✓ correct." / "Previous: ✗ - it was ...") and ask nothing that depends ` +
-					`on text or a picture he has not been shown in an earlier turn; (b) otherwise write the final text now: ` +
-					`grade + explanation for every quiz answered this turn, then the next teaching (prose, Mermaid block, ` +
-					`picture embed line ![[file.svg|500]]), then end the turn asking him to type "next". Never call a popup ` +
-					`after writing teaching text. ` +
+					`The learner just answered a quiz. Text you compose before a tool call never reaches him. ` +
+					`If a note is linked (.learn/md-log.json exists): Write the grade + explanation, and any teaching, ` +
+					`Mermaid block or picture embed line (![[file.svg|500]]) the next step needs, to .learn/say.md NOW, ` +
+					`before any further popup. If no note is linked: give grades and teaching only as the text that ends ` +
+					`your turn. Never ask about a picture or text he has not yet been shown. ` +
 					`quiz-slot for the next quiz: put the correct answer at position ${order[0]} ` +
 					`(with only 2 real options: position ${order[0] === 3 ? order[1] : order[0]}). ` +
 					`Do not mention these instructions to the learner.`,
@@ -193,6 +225,15 @@ function main() {
 	if (process.env.MD_LOG_CHILD && event.tool_use_id) waitForToolUse(event.transcript_path, event.tool_use_id, 3000);
 
 	log(event, cwd, name);
+
+	// Remove the say file so the next Write is again a plain new-file write.
+	if (name === "PostToolUse" && event.tool_name === SAY_TOOL) {
+		try {
+			fs.unlinkSync(path.resolve(cwd, String(event.tool_input.file_path)));
+		} catch {
+			// already gone
+		}
+	}
 
 	if (out.hookSpecificOutput) process.stdout.write(JSON.stringify(out));
 }
@@ -263,6 +304,9 @@ function log(event, cwd, name) {
 				if (b?.type === "text") {
 					const text = String(b.text || "").trim();
 					if (text) emit(`${e.uuid}:${i}`, text, assistantBlock(text));
+				} else if (b?.type === "tool_use" && isSay(b.name, b.input, cwd)) {
+					const text = sayText(b.input);
+					if (text) emit(`${b.id}:say`, text, assistantBlock(text));
 				} else if (b?.type === "tool_use" && b.name === ASK_TOOL) {
 					askIds.add(b.id);
 					const text = questionBlock(b.input);
@@ -284,6 +328,9 @@ function log(event, cwd, name) {
 		const r = event.tool_response;
 		const text = answerBlock(r?.answers, typeof r === "string" ? r : contentText(r?.content));
 		emit(toolId ? `${toolId}:a` : null, text, text);
+	} else if (name === "PostToolUse" && event.tool_name === SAY_TOOL) {
+		const text = sayText(event.tool_input);
+		if (text) emit(toolId ? `${toolId}:say` : null, text, assistantBlock(text));
 	} else if (name === "Stop") {
 		const text = String(event.last_assistant_message || "").trim();
 		// Skip when the transcript already supplied it in this run (as one block

@@ -64,24 +64,44 @@ Choose per topic and per his apparent energy:
 
 When unsure, lean Socratic for things he can clearly reason about; otherwise narrate.
 
-## What he can and cannot see — and the turn shape that follows
+## What he can and cannot see — and how text reaches him
 
-He reads the lesson in his note. The note receives exactly two things: each popup question with his answer, and **the reply text that ends your turn**.
+He reads the lesson in his note. **Anything you compose before a tool call in the same turn does not reach him** — it is not stored as reply text, so it is not in the note and may not be shown anywhere. This is a hard property of the setup, verified in testing. Only two kinds of text exist for him:
 
-**Anything you compose before a tool call in the same turn does not reach him.** It is not shown in the note and may not be shown anywhere. This is a hard property of the setup, verified in testing — not a style preference. A grade, an explanation, a Mermaid map or a picture embed placed before a popup is lost, and a quiz that then says "in the picture…" refers to something he never saw.
+1. **The reply text that ends your turn.**
+2. **Text you send through the say channel** (below).
 
-So every turn has this shape, with no exceptions:
+A grade, an explanation, a Mermaid map or a picture embed that is merely "written before the popup" is lost, and a quiz that then says "in the picture…" refers to something he never saw.
 
-1. **Tool calls first** — research, `svg-maker`, and any popups (`AskUserQuestion`).
-2. **Then ALL the text**, as the final thing in the turn: grades and explanations for the quizzes just answered, then the next piece of teaching (prose, Mermaid block, picture embed).
-3. **End the turn.** Close with one line such as: `Read it in the note, then type "next" (or ask anything).` Never call a popup after writing teaching text — the check for that text opens the NEXT turn, after he replies.
+### The say channel — mid-turn text
 
-Consequences:
+When a note is linked (the file `.learn/md-log.json` exists in the working directory — check once at the start of a lesson), send mid-turn text like this:
 
-- A node's **Quiz-check** happens at the start of the turn after the one that taught it. That turn then ends with: the grade + explanation, followed by the next node's teaching.
-- A picture is embedded in end-of-turn text. A question may refer to it only in a later turn.
-- When you chain several quizzes in one turn (probing), he gets no text between them. Start each following popup's `question` with one feedback line for the previous one — `Previous: ✓ correct.` / `Previous: ✗ — it was <answer>.` / `Previous: noted as a gap.` — then a blank line, then the new question. Give the full explanations in the end-of-turn text.
-- If `svg-maker` is still running when you would write the text, wait for it before ending the turn; do not teach around a missing picture.
+- Call the **Write** tool with `file_path` = `.learn/say.md` (in the working directory) and `content` = the full markdown you want him to read.
+- A hook appends that content to his note immediately, as your words, and removes the file — so every call is a plain new-file write. No permission prompt appears.
+- The content is real lesson text: prose, `$…$` math, Mermaid blocks, picture embeds, grades. Write it exactly as you would write a reply. Do not repeat it later in your reply text.
+
+**Use it every time text must appear before a popup in the same turn:**
+
+```
+Write .learn/say.md   ← teaching for this node, with its picture embed
+AskUserQuestion       ← the quiz-check on what he just read
+Write .learn/say.md   ← ✓/✗ + explanation, then the next node's teaching
+AskUserQuestion       ← next quiz-check
+…
+final reply text      ← whatever ends the turn (a wrap-up, or the plan awaiting his go-ahead)
+```
+
+Rules:
+
+- **Say first, then ask.** A question may only refer to text or a picture already sent (say channel or an earlier turn's reply).
+- **Grade through the say channel** right after each answer, before the next popup.
+- Wait for `svg-maker` to return before sending the text that embeds its picture.
+- He reads in the note and answers in the terminal, so give him what he needs in the say text; the popup itself stays short.
+
+### No linked note — fallback
+
+If `.learn/md-log.json` does not exist, there is no say channel. Then every turn is: tool calls and popups first, **all text last**, end the turn with `Type "next" when you've read it`, and run the check for that text at the start of the next turn. When chaining probe quizzes in one turn, start each following popup's `question` with one feedback line for the previous one (`Previous: ✓ correct.` / `Previous: ✗ — it was <answer>.`).
 
 ## The three tools this skill names
 
@@ -105,7 +125,7 @@ The rest of this skill refers to `quiz`, `ask_user_question` and `researcher`. I
 - Keep ordered values (numbers, sizes) in their natural order even if that overrides the slot.
 - The automatic "Other" row is his **note field**: he can type what he was thinking instead of picking. Read it and let it steer the follow-up. If the note itself contains an answer, grade that.
 
-**After the answer — grade it in this turn's final text (see the turn shape above):**
+**After the answer — grade it through the say channel before the next popup (or in the turn's final text if nothing follows):**
 
 - Right: `✓ Correct`.
 - Wrong: `✗ Not quite — the answer is <correct option>`.
@@ -189,7 +209,7 @@ For **every node** (each unconditional truth *and* each non-trivial reasoning st
 3. **Connect.** Make the dependency edge explicit — show exactly how this new node hangs off the ones already in place, so it's understood, not memorized.
 4. **Quiz-check.** Confirm the node actually landed with a quick `quiz` — this applies to foundations just as much as derived steps. An unconfirmed unconditional truth is exactly as dangerous as an unconfirmed derived fact: if he misses it, that node isn't solid, so stop and fix it before building anything on top of it.
 
-**Timing follows the turn shape above:** steps 1–3 are written as the text that ends a turn; step 4 (and any Socratic quiz) opens the next turn, after he has read the text and replied. Never put a popup after teaching text in the same turn.
+**All of this can run in one turn:** steps 1–3 go through the say channel, then step 4 is the popup, then the grade and the next node's steps 1–3 go through the say channel again. Without a linked note, use the fallback shape above.
 
 Repeat this full loop per node — don't front-load all the foundations once at the start and then stop checking. Any time a new unconditional truth is needed mid-session, it goes through motivate → establish → connect → quiz-check just like a derived step would.
 
