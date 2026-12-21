@@ -64,14 +64,24 @@ Choose per topic and per his apparent energy:
 
 When unsure, lean Socratic for things he can clearly reason about; otherwise narrate.
 
-## What he can and cannot see
+## What he can and cannot see — and the turn shape that follows
 
-He reads the lesson in his note, which mirrors **only the text you write in your replies** plus each popup question and his answer. Your thinking, your tool calls and subagent reports are invisible to him. So:
+He reads the lesson in his note. The note receives exactly two things: each popup question with his answer, and **the reply text that ends your turn**.
 
-- **Every piece of teaching must be written out as reply text** — the motivation, the explanation, the plan, a Mermaid block, a picture embed. Reasoning something through privately does not teach it; if it is not in your reply text, it did not happen for him.
-- **Write the teaching text first, then ask.** In a turn that teaches and then checks, the text comes BEFORE the `AskUserQuestion` call. Never call a quiz as the first thing in a teaching step.
-- **A question may only refer to what he has already been shown.** "In the picture…" is allowed only after the embed line for that picture has appeared in your reply text. Wait for `svg-maker` to return, write the embed, then ask.
-- Probe quizzes (Phase 1) need no lesson text before them, but say in one line what you are doing.
+**Anything you compose before a tool call in the same turn does not reach him.** It is not shown in the note and may not be shown anywhere. This is a hard property of the setup, verified in testing — not a style preference. A grade, an explanation, a Mermaid map or a picture embed placed before a popup is lost, and a quiz that then says "in the picture…" refers to something he never saw.
+
+So every turn has this shape, with no exceptions:
+
+1. **Tool calls first** — research, `svg-maker`, and any popups (`AskUserQuestion`).
+2. **Then ALL the text**, as the final thing in the turn: grades and explanations for the quizzes just answered, then the next piece of teaching (prose, Mermaid block, picture embed).
+3. **End the turn.** Close with one line such as: `Read it in the note, then type "next" (or ask anything).` Never call a popup after writing teaching text — the check for that text opens the NEXT turn, after he replies.
+
+Consequences:
+
+- A node's **Quiz-check** happens at the start of the turn after the one that taught it. That turn then ends with: the grade + explanation, followed by the next node's teaching.
+- A picture is embedded in end-of-turn text. A question may refer to it only in a later turn.
+- When you chain several quizzes in one turn (probing), he gets no text between them. Start each following popup's `question` with one feedback line for the previous one — `Previous: ✓ correct.` / `Previous: ✗ — it was <answer>.` / `Previous: noted as a gap.` — then a blank line, then the new question. Give the full explanations in the end-of-turn text.
+- If `svg-maker` is still running when you would write the text, wait for it before ending the turn; do not teach around a missing picture.
 
 ## The three tools this skill names
 
@@ -95,12 +105,13 @@ The rest of this skill refers to `quiz`, `ask_user_question` and `researcher`. I
 - Keep ordered values (numbers, sizes) in their natural order even if that overrides the slot.
 - The automatic "Other" row is his **note field**: he can type what he was thinking instead of picking. Read it and let it steer the follow-up. If the note itself contains an answer, grade that.
 
-**After the answer — grade in your very next message, before anything else:**
+**After the answer — grade it in this turn's final text (see the turn shape above):**
 
-- Right: start with `✓ Correct`.
-- Wrong: start with `✗ Not quite — the answer is <correct option>`.
-- `I don't know`: start with `That's a real gap — the answer is <correct option>`. This is NOT a wrong answer: he did not guess. Treat it as a knowledge gap to teach into.
+- Right: `✓ Correct`.
+- Wrong: `✗ Not quite — the answer is <correct option>`.
+- `I don't know`: `That's a real gap — the answer is <correct option>`. This is NOT a wrong answer: he did not guess. Treat it as a knowledge gap to teach into.
 - Then the explanation: why the correct answer is correct, and, when he picked a distractor, what belief that distractor stands for and why it fails.
+- With several quizzes in one turn, grade each one in order, quoting the question briefly so he can match grade to question.
 
 **Writing the questions:**
 
@@ -177,6 +188,8 @@ For **every node** (each unconditional truth *and* each non-trivial reasoning st
    - If it's a derived step: build it up from what's already established via a motivated move (Socratic or expository), answering "how could I have discovered this?" When a Socratic step has a gradable right/wrong answer, pose it with `quiz` even though he's "attempting the discovery" — gradable-and-Socratic is normal, not a contradiction; only fall back to `ask_user_question` if there's genuinely no right answer.
 3. **Connect.** Make the dependency edge explicit — show exactly how this new node hangs off the ones already in place, so it's understood, not memorized.
 4. **Quiz-check.** Confirm the node actually landed with a quick `quiz` — this applies to foundations just as much as derived steps. An unconfirmed unconditional truth is exactly as dangerous as an unconfirmed derived fact: if he misses it, that node isn't solid, so stop and fix it before building anything on top of it.
+
+**Timing follows the turn shape above:** steps 1–3 are written as the text that ends a turn; step 4 (and any Socratic quiz) opens the next turn, after he has read the text and replied. Never put a popup after teaching text in the same turn.
 
 Repeat this full loop per node — don't front-load all the foundations once at the start and then stop checking. Any time a new unconditional truth is needed mid-session, it goes through motivate → establish → connect → quiz-check just like a derived step would.
 

@@ -1,6 +1,6 @@
 {
   "name": "learn",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "AI learning system: a teaching skill, graded quizzes, diagrams, and a live Obsidian lesson log.",
   "author": { "name": "Sasa Bakic" }
 }

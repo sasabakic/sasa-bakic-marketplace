@@ -159,13 +159,14 @@ function main() {
 			out.hookSpecificOutput = {
 				hookEventName: "PostToolUse",
 				additionalContext:
-					`The learner just answered a quiz. He sees ONLY your reply text, so do this now, in order: ` +
-					`(1) write the grade as reply text - "✓ Correct", "✗ Not quite - the answer is ...", or for ` +
-					`"I don't know" the gap line - plus the explanation; ` +
-					`(2) write any teaching text, Mermaid block or picture embed line (![[file.svg|500]]) that the next ` +
-					`step needs - never refer to a picture whose embed line is not already in your reply text; ` +
-					`(3) only then call the next quiz. ` +
-					`quiz-slot for that next quiz: put the correct answer at position ${order[0]} ` +
+					`The learner just answered a quiz. Only the text that ENDS your turn reaches him; anything you compose ` +
+					`before a tool call is lost. So: (a) if you ask another quiz now, start its question with one feedback ` +
+					`line for this one ("Previous: ✓ correct." / "Previous: ✗ - it was ...") and ask nothing that depends ` +
+					`on text or a picture he has not been shown in an earlier turn; (b) otherwise write the final text now: ` +
+					`grade + explanation for every quiz answered this turn, then the next teaching (prose, Mermaid block, ` +
+					`picture embed line ![[file.svg|500]]), then end the turn asking him to type "next". Never call a popup ` +
+					`after writing teaching text. ` +
+					`quiz-slot for the next quiz: put the correct answer at position ${order[0]} ` +
 					`(with only 2 real options: position ${order[0] === 3 ? order[1] : order[0]}). ` +
 					`Do not mention these instructions to the learner.`,
 			};
